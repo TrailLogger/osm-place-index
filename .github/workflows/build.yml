@@ -9,11 +9,15 @@ on:
   workflow_dispatch:
     inputs:
       roots:
-        description: 'Subtree roots to build, comma separated; empty means the planet'
-        default: 'europe'
+        description: 'Areas to build, comma separated, at any level of the index; empty means the planet'
+        default: 'hungary'
       version:
         description: 'Release tag; empty means today'
         default: ''
+      prerelease:
+        description: 'Publish as a prerelease, so that consumers resolving the latest release do not pick it up'
+        type: boolean
+        default: true
   schedule:
     - cron: '17 3 1 1,4,7,10 *'
 
@@ -32,6 +36,7 @@ jobs:
     outputs:
       chunks: ${{ steps.list.outputs.chunks }}
       count: ${{ steps.list.outputs.count }}
+      coverage: ${{ steps.list.outputs.coverage }}
       version: ${{ steps.list.outputs.version }}
     steps:
       - uses: actions/checkout@v7
@@ -39,7 +44,9 @@ jobs:
         id: list
         run: |
           sudo apt-get -qq update && sudo apt-get -qq install -y jq
-          ./bin/areas.sh ${{ inputs.roots && format('-r {0}', inputs.roots) || '' }} > areas.tsv
+          ROOTS="${{ inputs.roots }}"
+          ./bin/areas.sh ${ROOTS:+-r "$ROOTS"} > areas.tsv
+          echo "coverage=${ROOTS:-planet}" >> "$GITHUB_OUTPUT"
           AREAS=$(wc -l < areas.tsv)
           echo "$AREAS areas"
           [ "$AREAS" -gt 0 ] || { echo "nothing to build: check the roots input" >&2; exit 1; }
@@ -101,14 +108,22 @@ jobs:
           VERSION="${{ needs.areas.outputs.version }}"
           [ -n "$VERSION" ] || VERSION="$(date -u +%Y-%m-%d)"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          ./bin/tile.sh -i tsv -o tiles -v "$VERSION"
+          ./bin/tile.sh -i tsv -o tiles -v "$VERSION" -r "${{ needs.areas.outputs.coverage }}"
           du -sh tiles && ls tiles | wc -l
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$VERSION" --title "$VERSION" \
-            --notes "Place tiles built from Geofabrik extracts. Data © OpenStreetMap contributors, ODbL." \
+          # The scheduled build is the real one and becomes the release that a consumer
+          # resolving releases/latest/download will find. A manual run is a test unless
+          # it says otherwise, and a prerelease is visible on the releases page without
+          # being served to anyone who asks for the latest.
+          FLAG=
+          if [ "${{ github.event_name }}" != schedule ] && [ "${{ inputs.prerelease }}" != false ]; then
+            FLAG=--prerelease
+          fi
+          gh release create "$VERSION" --title "$VERSION" $FLAG \
+            --notes "Place tiles for ${{ needs.areas.outputs.coverage }}, built from Geofabrik extracts. Data © OpenStreetMap contributors, ODbL." \
             || true
           # In batches: a release can hold hundreds of tiles, which is more than one
           # command line wants to carry.

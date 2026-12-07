@@ -29,6 +29,10 @@
 #   -t TYPES   comma-separated place=* values, in the order their ids are assigned;
 #              must match what extract.sh was given
 #   -v VERSION version string for the manifest (default: today, UTC)
+#   -r WHAT    what the build covered, recorded in the manifest as a label (default:
+#              planet). Nothing reads it; it is there so that a file found later says
+#              what it is, rather than leaving a reader to wonder why a country is
+#              missing from it.
 #   -l LANGS   what extract.sh was given, recorded in the manifest so a consumer knows
 #              which localized names the tiles hold. The column itself is written
 #              whenever the data has one, with or without this.
@@ -44,9 +48,10 @@ OVERLAP=0.1
 TYPES="town,village,city,suburb,hamlet,locality"
 VERSION="$(date -u +%Y-%m-%d)"
 LANGS=""
+COVERAGE="planet"
 WITH_OSM=1
 
-while getopts ":i:o:d:c:b:t:v:l:nh" opt; do
+while getopts ":i:o:d:c:b:t:v:l:r:nh" opt; do
   case "$opt" in
     i) TSVDIR="$OPTARG" ;;
     o) OUTDIR="$OPTARG" ;;
@@ -56,8 +61,9 @@ while getopts ":i:o:d:c:b:t:v:l:nh" opt; do
     t) TYPES="$OPTARG" ;;
     v) VERSION="$OPTARG" ;;
     l) LANGS="$OPTARG" ;;
+    r) COVERAGE="${OPTARG:-planet}" ;;
     n) WITH_OSM=0 ;;
-    h) sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    h) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option -$OPTARG (try -h)" >&2; exit 2 ;;
   esac
 done
@@ -209,10 +215,11 @@ done < "$WORK/tiles.txt"
 
 # ------------------------------------------------------------------------- the manifest
 jq -Rn --arg version "$VERSION" --arg deg "$DEG" --arg cell "$CELL" --arg ovl "$OVERLAP" \
-       --arg types "$TYPES" --arg langs "$LANGS" --rawfile rows "$WORK/index.tsv" '
+       --arg types "$TYPES" --arg langs "$LANGS" --arg coverage "$COVERAGE" --rawfile rows "$WORK/index.tsv" '
   {
     version: $version,
     built: (now | todate),
+    coverage: $coverage,
     tile_degrees: ($deg | tonumber),
     cell_degrees: ($cell | tonumber),
     overlap_degrees: ($ovl | tonumber),

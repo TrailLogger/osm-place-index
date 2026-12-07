@@ -49,4 +49,5 @@ LANG_OPT=""; [ -n "$LANGS" ] && LANG_OPT="-l $LANGS"
 # shellcheck disable=SC2086
 xargs -P "$JOBS" -L 1 "$HERE/extract.sh" -t "$TYPES" $LANG_OPT -o "$TSVDIR" < work/areas.tsv
 
-"$HERE/tile.sh" -i "$TSVDIR" -o "$OUTDIR" -d "$DEG" -t "$TYPES" -v "$VERSION" $LANG_OPT $NO_OSM
+"$HERE/tile.sh" -i "$TSVDIR" -o "$OUTDIR" -d "$DEG" -t "$TYPES" -v "$VERSION" \
+  -r "${ROOTS:-planet}" $LANG_OPT $NO_OSM

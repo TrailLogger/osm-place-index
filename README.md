@@ -52,6 +52,7 @@ name, byte count, sha256, and row count:
   "cell_degrees": 0.1,
   "overlap_degrees": 0.1,
   "coordinate_scale": 100000,
+  "coverage": "planet",
   "place_types": { "1": "town", "2": "village", "3": "city",
                    "4": "suburb", "5": "hamlet", "6": "locality" },
   "languages": ["hu", "en", "de"],
@@ -92,6 +93,12 @@ disables a scheduled workflow after 60 days without repository activity, which i
 than the gap between quarterly runs, so the cron needs an occasional manual run or commit
 to stay alive.
 
+The scheduled run takes no inputs, so it builds the planet and publishes a full release: it
+is the one a consumer resolving the latest release will find. A manual run defaults to one
+country and to a prerelease, because a manual run is a test. Untick that input to publish a
+manual build as a release, or promote one afterwards with
+`gh release edit <tag> --prerelease=false`.
+
 ## Localized names
 
 ```sh
@@ -124,6 +131,36 @@ converts to centers first and then exports JSON through `jq`, which is cheap bec
 runs on the filtered file rather than on the whole extract. A key counts as a language
 only if it looks like one, so `name:zh-Hant` is kept while `name:etymology` and
 `name:left` are not.
+
+## Consuming the tiles
+
+Start from one fixed URL, which always redirects to the newest release:
+
+```
+https://github.com/TrailLogger/osm-place-index/releases/latest/download/manifest.json
+```
+
+The manifest names its own release in `version`, and the tiles are then fetched from that
+tag rather than from `latest` again:
+
+```
+https://github.com/TrailLogger/osm-place-index/releases/download/2027-01-01/t+45+15.db.gz
+```
+
+The difference matters when a build is published while a download is in progress: `latest`
+would start serving files from a release whose checksums are not the ones just read. Verify
+each file against the `sha256` in the manifest before using it, and keep the tag and the
+checksum alongside the tile. An update then costs one manifest fetch and a comparison per
+tile, so a quarterly build that changed four tiles means four downloads rather than a
+region.
+
+Two conventions to rely on. A tile absent from the manifest holds no places, which a
+consumer should treat as empty rather than as an error. And `latest` skips prereleases,
+which is what partial and test builds are published as, so what it resolves to is a full
+build. The `coverage` field says which, in words.
+
+No API call, no token, and no rate limit: release assets on a public repository are plain
+redirecting downloads.
 
 ## How it works
 
