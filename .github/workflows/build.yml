@@ -34,7 +34,7 @@ jobs:
       count: ${{ steps.list.outputs.count }}
       version: ${{ steps.list.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Resolve the area list
         id: list
         run: |
@@ -50,7 +50,7 @@ jobs:
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           echo "chunks=$(seq 0 $((COUNT - 1)) | jq -cRn '[inputs | tonumber]')" >> "$GITHUB_OUTPUT"
           echo "version=${{ inputs.version || '' }}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: areas
           path: areas.tsv
@@ -64,8 +64,8 @@ jobs:
       matrix:
         chunk: ${{ fromJson(needs.areas.outputs.chunks) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: areas
       - name: Install osmium and osmconvert
@@ -78,7 +78,7 @@ jobs:
           # Each area's .osm.pbf is deleted as soon as it has been filtered, so the disk
           # only ever holds one of them.
           xargs -P "$JOBS_PER_CHUNK" -L 1 ./bin/extract.sh -o tsv < chunk.tsv
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tsv-${{ matrix.chunk }}
           path: tsv/
@@ -90,8 +90,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: tsv-*
           path: tsv
