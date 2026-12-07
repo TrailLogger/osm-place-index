@@ -1,0 +1,7 @@
+work/
+tiles/
+*.osm.pbf
+*.tsv
+*.db
+*.db.gz
+.DS_Store

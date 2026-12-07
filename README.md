@@ -1,0 +1,166 @@
+# osm-place-index
+
+Builds an offline index of OpenStreetMap's named places, cut into small SQLite databases
+on a degree grid, with a manifest describing them.
+
+The point is to answer "what places are near this coordinate" without a network call.
+Overpass can answer it live, but it is a shared, heavily loaded service, and for data that
+changes as slowly as the names and positions of settlements there is little reason to ask
+it twice. One build produces files that an app, a device, or a batch job can carry.
+
+Nothing here is specific to any consumer: the output is a plain SQLite schema and a JSON
+manifest.
+
+## What you get
+
+```
+tiles/
+  manifest.json
+  t+45+15.db.gz
+  t+45+20.db.gz
+  ...
+```
+
+One gzipped SQLite database per 5° by 5° tile, named after its south-west corner, and only
+for tiles that hold something. A tile missing from the manifest holds no places, which a
+consumer should treat as empty rather than as an error.
+
+Each tile:
+
+```sql
+CREATE TABLE place_types (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+CREATE TABLE places (
+  cell     INTEGER NOT NULL,
+  lat_e5   INTEGER NOT NULL,   -- degrees * 100000, a little over a meter
+  lon_e5   INTEGER NOT NULL,
+  name     TEXT NOT NULL,
+  type_id  INTEGER NOT NULL REFERENCES place_types(id),
+  osm_type INTEGER NOT NULL,   -- 0 node, 1 way, 2 relation; omitted with -n
+  osm_id   INTEGER NOT NULL,   -- omitted with -n
+  PRIMARY KEY (cell, lat_e5, lon_e5, name)
+) WITHOUT ROWID;
+```
+
+The manifest carries the grid's parameters, the type ids, and for every tile its file
+name, byte count, sha256, and row count:
+
+```json
+{
+  "version": "2026-12-01",
+  "tile_degrees": 5,
+  "cell_degrees": 0.1,
+  "overlap_degrees": 0.1,
+  "coordinate_scale": 100000,
+  "place_types": { "1": "town", "2": "village", "3": "city",
+                   "4": "suburb", "5": "hamlet", "6": "locality" },
+  "tiles": { "45,15": { "file": "t+45+15.db.gz", "bytes": 247373,
+                        "sha256": "0de50a…", "rows": 12196 } }
+}
+```
+
+## Building
+
+Needs `osmium` (osmium-tool), `osmconvert` (osmctools), `sqlite3`, `jq`, and `curl`.
+
+```sh
+brew install osmium-tool osmctools jq            # macOS
+sudo apt install osmium-tool osmctools jq sqlite3  # Debian, Ubuntu
+
+./bin/build.sh -r europe          # a continent
+./bin/build.sh -r hungary         # one country, or any area in Geofabrik's index
+./bin/build.sh                    # the planet
+```
+
+Options worth knowing: `-d` for the tile size in degrees, `-t` for which `place=*` values
+to keep, `-n` to drop the OSM identity and save about 7 bytes a place, `-j` for how many
+areas to download at once.
+
+The scripts also run on their own: `bin/areas.sh` resolves the work list, `bin/extract.sh`
+reduces one `.osm.pbf` to a TSV, and `bin/tile.sh` turns a directory of those into tiles.
+
+`.github/workflows/build.yml` is the same three scripts spread over a job matrix, which is
+how a planet build is meant to run. It publishes the tiles as release assets, which are
+then fetched by URL with no API call and no authentication.
+
+## How it works
+
+**The work list is Geofabrik's own index**, `index-v1-nogeom.json`, walked to its leaves,
+which means sub-country areas wherever a country has them: Bavaria rather than Germany,
+California rather than the United States. The largest download is then a few hundred
+megabytes instead of several gigabytes, which fits a modest machine, parallelizes, and
+makes a failure cheap to retry. Four leaves are cross-border composites that duplicate
+country extracts and are skipped: `alps`, `dach`, `britain-and-ireland`, and
+`great-britain`.
+
+**Each area is reduced before the next is fetched.** `osmium tags-filter` keeps the
+objects carrying a wanted `place=*` value, and `osmconvert --all-to-nodes` replaces each
+way and relation with a node at its geographic center, so nothing downstream deals with
+polygons. The `.osm.pbf` is deleted as soon as it has been filtered, so the disk holds one
+at a time rather than the hundred gigabytes a planet's worth of extracts would need.
+
+**Deduplication is on the OSM id.** Neighboring extracts overlap at their borders, so the
+same village arrives several times, and the id is the only exact way to know it is the
+same village. This is also why the id is carried through the build even when `-n` drops it
+from the output.
+
+**Rows are clustered, not indexed.** `cell` is a coarse quantization of the coordinate and
+it is the table's primary key, so rows near each other in space sit on the same pages and a
+bounding-box query is a range scan over the table itself:
+
+```sql
+SELECT name, lat_e5, lon_e5, type_id
+  FROM places
+ WHERE cell BETWEEN ? AND ?
+   AND lat_e5 BETWEEN ? AND ? AND lon_e5 BETWEEN ? AND ?;
+```
+
+```
+cell = floor((lat + 90) / cell_degrees) * (360 / cell_degrees)
+     + floor((lon + 180) / cell_degrees)
+```
+
+Cells are contiguous within one band of latitude, so a bounding box is a few ranges rather
+than one. Clustering costs about 2.5 bytes a row where a secondary index on the
+coordinates costs 15.
+
+**Tiles are built with an overlap**, 0.1° on every side by default, so a place just outside
+a tile's edge is still in the file and a consumer working near a boundary does not have to
+fetch the neighbor. The duplicate rows are harmless: `INSERT OR IGNORE` against the primary
+key collapses them when two tiles are merged.
+
+## What it weighs
+
+Measured, with the six default place types:
+
+| | places | tile file |
+| --- | --- | --- |
+| Hungary | 16730 | 524 KB, 32 bytes a place |
+| Albania | 4570 | |
+| Denmark | 10133 | |
+
+Dropping the OSM identity with `-n` takes it to 29.6 bytes a place. Gzipped, which is how
+the tiles are published, it is nearer 18.
+
+Extrapolating by area, which predicts place counts far better than extract size does,
+Europe is 1.0 to 1.45 million places without Russia and Turkey, about 45 MB with them, and
+the planet is somewhere between 3 and 7 million, 100 to 220 MB. One country is under a
+megabyte.
+
+A country extract takes seconds: Hungary's 317 MB of PBF yields its tiles in about three.
+The cost of a large build is almost entirely downloading.
+
+## Limits
+
+- **No antimeridian wrapping.** A tile at 175°E does not include places just across 180°.
+- **Tiles are equal in degrees, not in area**, so polar tiles are narrow and numerous.
+  Antarctica's 300 places land in 81 tiles.
+- **`locality` is tagged unevenly.** It is 57% of Hungary's rows, 10% of Denmark's, and 1%
+  of Albania's, and unlike the other five it does not mean a settlement. Drop it with `-t`
+  if that is not what you want.
+- **Only `name` is kept**, not `name:xx`, `int_name`, or `population`.
+
+## License
+
+The scripts are MIT, see `LICENSE`. The databases they build are derived from
+OpenStreetMap and are subject to ODbL: see `ATTRIBUTION.md` for what has to be credited
+and where.

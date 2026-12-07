@@ -1,0 +1,92 @@
+name: build
+
+# Monthly, because settlement names and positions change slowly and Geofabrik's
+# bandwidth is donated. Note that GitHub disables a scheduled workflow after 60 days
+# with no repository activity, so an occasional manual run keeps the cron alive.
+on:
+  workflow_dispatch:
+    inputs:
+      roots:
+        description: 'Subtree roots to build, comma separated; empty means the planet'
+        default: 'europe'
+      version:
+        description: 'Release tag; empty means today'
+        default: ''
+  schedule:
+    - cron: '17 3 1 * *'
+
+env:
+  # A matrix may produce at most 256 jobs per run, and there are around 520 areas, so
+  # each job takes a slice of the list.
+  CHUNKS: 32
+  # Parallel downloads per job. The free plan allows 20 concurrent jobs; the reason to
+  # stay well under the ceiling is the server at the other end, not the ceiling.
+  JOBS_PER_CHUNK: 2
+
+jobs:
+  areas:
+    runs-on: ubuntu-latest
+    outputs:
+      chunks: ${{ steps.list.outputs.chunks }}
+      version: ${{ steps.list.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve the area list
+        id: list
+        run: |
+          sudo apt-get -qq update && sudo apt-get -qq install -y jq
+          ./bin/areas.sh ${{ inputs.roots && format('-r {0}', inputs.roots) || '' }} > areas.tsv
+          wc -l areas.tsv
+          echo "chunks=$(seq 0 $((CHUNKS - 1)) | jq -cRn '[inputs | tonumber]')" >> "$GITHUB_OUTPUT"
+          echo "version=${{ inputs.version || '' }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with: { name: areas, path: areas.tsv }
+
+  extract:
+    needs: areas
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        chunk: ${{ fromJson(needs.areas.outputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: areas }
+      - name: Install osmium and osmconvert
+        run: sudo apt-get -qq update && sudo apt-get -qq install -y osmium-tool osmctools
+      - name: Extract this chunk's areas
+        run: |
+          awk -v c="${{ matrix.chunk }}" -v n="$CHUNKS" 'NR % n == c' areas.tsv > chunk.tsv
+          wc -l chunk.tsv
+          # Each area's .osm.pbf is deleted as soon as it has been filtered, so the disk
+          # only ever holds one of them.
+          xargs -P "$JOBS_PER_CHUNK" -L 1 ./bin/extract.sh -o tsv < chunk.tsv
+      - uses: actions/upload-artifact@v4
+        with: { name: tsv-${{ matrix.chunk }}, path: tsv/, if-no-files-found: ignore }
+
+  tile:
+    needs: [areas, extract]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: tsv-*, path: tsv, merge-multiple: true }
+      - name: Build the tiles
+        run: |
+          VERSION="${{ needs.areas.outputs.version }}"
+          [ -n "$VERSION" ] || VERSION="$(date -u +%Y-%m-%d)"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          ./bin/tile.sh -i tsv -o tiles -v "$VERSION"
+          du -sh tiles && ls tiles | wc -l
+      - name: Publish the release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release create "$VERSION" --title "$VERSION" \
+            --notes "Place tiles built from Geofabrik extracts. Data © OpenStreetMap contributors, ODbL." \
+            || true
+          # In batches: a release can hold hundreds of tiles, which is more than one
+          # command line wants to carry.
+          ls tiles/* | xargs -n 50 gh release upload "$VERSION" --clobber
