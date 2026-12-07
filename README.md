@@ -84,6 +84,13 @@ reduces one `.osm.pbf` to a TSV, and `bin/tile.sh` turns a directory of those in
 how a planet build is meant to run. It publishes the tiles as release assets, which are
 then fetched by URL with no API call and no authentication.
 
+It runs quarterly. Settlement names and positions change slowly enough that a fresher
+build would mostly re-serve the same rows, and the input is a donated service: a planet
+build moves on the order of a hundred gigabytes out of Geofabrik. Note that GitHub
+disables a scheduled workflow after 60 days without repository activity, which is shorter
+than the gap between quarterly runs, so the cron needs an occasional manual run or commit
+to stay alive.
+
 ## Localized names
 
 ```sh

@@ -17,5 +17,5 @@ That credit belongs anywhere the data is visible to a reader: an about page, a m
 legend, a download page, or the release that serves the files.
 
 The extracts the build reads come from [Geofabrik](https://download.geofabrik.de/), who
-publish them as a free service. Build monthly at most, and do not point a wide pipe at
+publish them as a free service. Build quarterly at most, and do not point a wide pipe at
 them.
