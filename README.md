@@ -93,6 +93,10 @@ disables a scheduled workflow after 60 days without repository activity, which i
 than the gap between quarterly runs, so the cron needs an occasional manual run or commit
 to stay alive.
 
+Both the scheduled and the manual run carry every `name:xx` tag the data has, since a
+consumer that gains a display language should not have to wait for the next quarterly build
+to show it. A manual run can ask for a named list instead, or for `none`.
+
 The scheduled run takes no inputs, so it builds the planet and publishes a full release: it
 is the one a consumer resolving the latest release will find. A manual run defaults to one
 country and to a prerelease, because a manual run is a test. Untick that input to publish a

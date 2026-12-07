@@ -14,6 +14,9 @@ on:
       version:
         description: 'Release tag; empty means today'
         default: ''
+      languages:
+        description: 'Localized names to keep: all, a comma separated list of language codes, or none'
+        default: 'all'
       prerelease:
         description: 'Publish as a prerelease, so that consumers resolving the latest release do not pick it up'
         type: boolean
@@ -22,6 +25,10 @@ on:
     - cron: '17 3 1 1,4,7,10 *'
 
 env:
+  # Which name:xx tags to carry when the run has no say in it, which is every scheduled
+  # run. Everything, so that a consumer can add a display language later without waiting
+  # for the next quarterly build. It costs around a quarter of the gzipped size.
+  DEFAULT_LANGUAGES: all
   # The most jobs to split the areas over. A matrix may produce at most 256 jobs per run,
   # and there are around 520 areas, so each job takes a slice of the list. A build with
   # fewer areas than this uses one job per area instead.
@@ -37,6 +44,7 @@ jobs:
       chunks: ${{ steps.list.outputs.chunks }}
       count: ${{ steps.list.outputs.count }}
       coverage: ${{ steps.list.outputs.coverage }}
+      languages: ${{ steps.list.outputs.languages }}
       version: ${{ steps.list.outputs.version }}
     steps:
       - uses: actions/checkout@v7
@@ -47,6 +55,13 @@ jobs:
           ROOTS="${{ inputs.roots }}"
           ./bin/areas.sh ${ROOTS:+-r "$ROOTS"} > areas.tsv
           echo "coverage=${ROOTS:-planet}" >> "$GITHUB_OUTPUT"
+          # An empty input means the default rather than nothing, since that is what a
+          # scheduled run sends, so saying no localized names takes the word none.
+          # An if rather than a && here: steps run under bash -e, where a test that comes
+          # out false as the last command of a line fails the whole step.
+          LANGS="${{ inputs.languages || env.DEFAULT_LANGUAGES }}"
+          if [ "$LANGS" = none ]; then LANGS=; fi
+          echo "languages=$LANGS" >> "$GITHUB_OUTPUT"
           AREAS=$(wc -l < areas.tsv)
           echo "$AREAS areas"
           [ "$AREAS" -gt 0 ] || { echo "nothing to build: check the roots input" >&2; exit 1; }
@@ -84,7 +99,9 @@ jobs:
           wc -l chunk.tsv
           # Each area's .osm.pbf is deleted as soon as it has been filtered, so the disk
           # only ever holds one of them.
-          xargs -P "$JOBS_PER_CHUNK" -L 1 ./bin/extract.sh -o tsv < chunk.tsv
+          xargs -P "$JOBS_PER_CHUNK" -L 1 ./bin/extract.sh -o tsv ${LANGS:+-l "$LANGS"} < chunk.tsv
+        env:
+          LANGS: ${{ needs.areas.outputs.languages }}
       - uses: actions/upload-artifact@v7
         with:
           name: tsv-${{ matrix.chunk }}
@@ -108,8 +125,11 @@ jobs:
           VERSION="${{ needs.areas.outputs.version }}"
           [ -n "$VERSION" ] || VERSION="$(date -u +%Y-%m-%d)"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          ./bin/tile.sh -i tsv -o tiles -v "$VERSION" -r "${{ needs.areas.outputs.coverage }}"
+          ./bin/tile.sh -i tsv -o tiles -v "$VERSION" -r "${{ needs.areas.outputs.coverage }}" \
+            ${LANGS:+-l "$LANGS"}
           du -sh tiles && ls tiles | wc -l
+        env:
+          LANGS: ${{ needs.areas.outputs.languages }}
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
