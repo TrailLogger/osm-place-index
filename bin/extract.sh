@@ -71,7 +71,12 @@ if [ -f "$SOURCE" ]; then
 else
   PBF="$WORK/$SAFE.osm.pbf"
   say "downloading"
-  curl -fsSL -A 'osm-place-index/1.0' -o "$PBF" "$SOURCE"
+  # Retries because the failure mode here is a refused connection rather than a missing
+  # file: one download of several hundred gets dropped, and a chunk that fails takes the
+  # tiling stage with it, since that stage waits on every chunk.
+  curl -fsSL -A 'osm-place-index/1.0' \
+    --retry 5 --retry-delay 5 --retry-connrefused --retry-all-errors --connect-timeout 20 \
+    -o "$PBF" "$SOURCE"
 fi
 say "downloaded $(du -h "$PBF" | cut -f1)"
 

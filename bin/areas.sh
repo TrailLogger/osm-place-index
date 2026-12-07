@@ -46,7 +46,7 @@ for tool in curl jq; do
   command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }
 done
 
-curl -fsSL -A 'osm-place-index/1.0' "$INDEX_URL" |
+curl -fsSL -A 'osm-place-index/1.0' --retry 5 --retry-delay 5 --retry-connrefused --retry-all-errors --connect-timeout 20 "$INDEX_URL" |
 jq -r --arg roots "$ROOTS" --arg skip "$SKIP" '
   [.features[].properties] as $all
   # An id with no children is a leaf, and a leaf is what gets downloaded.
