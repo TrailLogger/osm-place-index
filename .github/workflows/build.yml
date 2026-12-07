@@ -138,13 +138,19 @@ jobs:
           # resolving releases/latest/download will find. A manual run is a test unless
           # it says otherwise, and a prerelease is visible on the releases page without
           # being served to anyone who asks for the latest.
-          FLAG=
-          if [ "${{ github.event_name }}" != schedule ] && [ "${{ inputs.prerelease }}" != false ]; then
-            FLAG=--prerelease
+          PRE=true
+          if [ "${{ github.event_name }}" = schedule ] || [ "${{ inputs.prerelease }}" = false ]; then
+            PRE=false
           fi
-          gh release create "$VERSION" --title "$VERSION" $FLAG \
-            --notes "Place tiles for ${{ needs.areas.outputs.coverage }}, built from Geofabrik extracts. Data © OpenStreetMap contributors, ODbL." \
-            || true
+          NOTES="Place tiles for ${{ needs.areas.outputs.coverage }}, built from Geofabrik extracts. Data © OpenStreetMap contributors, ODbL."
+          gh release create "$VERSION" --title "$VERSION" --notes "$NOTES" \
+            --prerelease="$PRE" || true
+          # The create above is allowed to fail, since a re-run or a reused tag is normal,
+          # and in that case it changes nothing: a release keeps the flags it was born
+          # with. Setting them here instead means the flag describes this run rather than
+          # whichever run first used the tag, which is how a test build came to be the
+          # release that consumers asking for the latest one were served.
+          gh release edit "$VERSION" --prerelease="$PRE" --notes "$NOTES"
           # In batches: a release can hold hundreds of tiles, which is more than one
           # command line wants to carry.
           ls tiles/* | xargs -n 50 gh release upload "$VERSION" --clobber
