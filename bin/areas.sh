@@ -21,8 +21,9 @@
 # Usage:
 #   ./areas.sh [-r ROOTS] [-i INDEX_URL]
 #
-#   -r ROOTS   comma-separated subtree roots to restrict to, e.g. "europe" or
-#              "europe,russia"; default is every root, meaning the whole planet
+#   -r ROOTS   comma-separated areas to restrict to, at any level: "europe",
+#              "europe,russia", "germany", or "bayern". An area is included when it or
+#              any of its parents is named. Default is everything, meaning the planet.
 #   -i URL     override the index URL
 #
 set -euo pipefail
@@ -54,12 +55,13 @@ jq -r --arg roots "$ROOTS" --arg skip "$SKIP" '
   # null rather than an empty list when no roots are given: `empty` would make the whole
   # expression produce nothing at all.
   | (if ($roots | length) > 0 then ($roots | split(",")) else null end) as $roots
-  # Walk each area up to its root, so a subtree can be selected by the root name alone.
+  # Walk each area up through its parents, so -r can name any level: a continent, a
+  # country, or one sub-region.
   | ($all | map({key: .id, value: .parent}) | from_entries) as $up
-  | def root($id): if $up[$id] == null then $id else root($up[$id]) end;
+  | def chain($id): [$id] + (if $up[$id] == null then [] else chain($up[$id]) end);
     $all
     | map(select((.id | IN($parents[])) | not))
     | map(select(.id | IN($skip[]) | not))
-    | if $roots then map(select(root(.id) | IN($roots[]))) else . end
+    | if $roots then map(select(chain(.id) | any(IN($roots[])))) else . end
     | .[] | "\(.id)\t\(.urls.pbf)"
 '

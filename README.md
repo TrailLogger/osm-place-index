@@ -69,7 +69,8 @@ brew install osmium-tool osmctools jq            # macOS
 sudo apt install osmium-tool osmctools jq sqlite3  # Debian, Ubuntu
 
 ./bin/build.sh -r europe          # a continent
-./bin/build.sh -r hungary         # one country, or any area in Geofabrik's index
+./bin/build.sh -r hungary         # one country
+./bin/build.sh -r bayern          # one sub-region, or any level in between
 ./bin/build.sh                    # the planet
 ```
 
@@ -127,7 +128,9 @@ only if it looks like one, so `name:zh-Hant` is kept while `name:etymology` and
 ## How it works
 
 **The work list is Geofabrik's own index**, `index-v1-nogeom.json`, walked to its leaves,
-which means sub-country areas wherever a country has them: Bavaria rather than Germany,
+with `-r` naming any level of that tree to restrict to: an area is taken when it or any of
+its parents is named, so `-r germany` means its 29 leaves and `-r bayern` means its seven.
+Leaves means sub-country areas wherever a country has them: Bavaria rather than Germany,
 California rather than the United States. The largest download is then a few hundred
 megabytes instead of several gigabytes, which fits a modest machine, parallelizes, and
 makes a failure cheap to retry. Four leaves are cross-border composites that duplicate
