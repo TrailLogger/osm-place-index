@@ -33,10 +33,11 @@ CREATE TABLE places (
   cell     INTEGER NOT NULL,
   lat_e5   INTEGER NOT NULL,   -- degrees * 100000, a little over a meter
   lon_e5   INTEGER NOT NULL,
-  name     TEXT NOT NULL,
-  type_id  INTEGER NOT NULL REFERENCES place_types(id),
-  osm_type INTEGER NOT NULL,   -- 0 node, 1 way, 2 relation; omitted with -n
-  osm_id   INTEGER NOT NULL,   -- omitted with -n
+  name      TEXT NOT NULL,
+  type_id   INTEGER NOT NULL REFERENCES place_types(id),
+  name_intl TEXT,              -- {"hu":"Kolozsvár","en":"Cluj-Napoca"}; only with -l
+  osm_type  INTEGER NOT NULL,  -- 0 node, 1 way, 2 relation; omitted with -n
+  osm_id    INTEGER NOT NULL,  -- omitted with -n
   PRIMARY KEY (cell, lat_e5, lon_e5, name)
 ) WITHOUT ROWID;
 ```
@@ -53,6 +54,7 @@ name, byte count, sha256, and row count:
   "coordinate_scale": 100000,
   "place_types": { "1": "town", "2": "village", "3": "city",
                    "4": "suburb", "5": "hamlet", "6": "locality" },
+  "languages": ["hu", "en", "de"],
   "tiles": { "45,15": { "file": "t+45+15.db.gz", "bytes": 247373,
                         "sha256": "0de50a…", "rows": 12196 } }
 }
@@ -72,8 +74,8 @@ sudo apt install osmium-tool osmctools jq sqlite3  # Debian, Ubuntu
 ```
 
 Options worth knowing: `-d` for the tile size in degrees, `-t` for which `place=*` values
-to keep, `-n` to drop the OSM identity and save about 7 bytes a place, `-j` for how many
-areas to download at once.
+to keep, `-l` for localized names, `-n` to drop the OSM identity and save about 7 bytes a
+place, `-j` for how many areas to download at once.
 
 The scripts also run on their own: `bin/areas.sh` resolves the work list, `bin/extract.sh`
 reduces one `.osm.pbf` to a TSV, and `bin/tile.sh` turns a directory of those into tiles.
@@ -81,6 +83,39 @@ reduces one `.osm.pbf` to a TSV, and `bin/tile.sh` turns a directory of those in
 `.github/workflows/build.yml` is the same three scripts spread over a job matrix, which is
 how a planet build is meant to run. It publishes the tiles as release assets, which are
 then fetched by URL with no API call and no authentication.
+
+## Localized names
+
+```sh
+./bin/build.sh -r europe -l hu,en,de     # these languages
+./bin/build.sh -r europe -l all          # every name:xx the data carries
+```
+
+`name_intl` then holds a JSON object of the `name:xx` tags, null for a row that has none,
+which is how a consumer can show Kolozsvár to one reader and Cluj-Napoca to another. A
+value identical to the plain `name` is dropped rather than stored twice, and the manifest
+records which languages the build asked for.
+
+The cost of `all` is real but lopsided. In Hungary, 30% of places carry at least one
+`name:xx`, spread over 140 languages, and the tag counts are dominated by bulk
+transliterations: 4597 rows have `name:sr` and 1424 have `name:ru`, against 35 with
+`name:en`. Measured on the gzipped tiles:
+
+| | size | over plain |
+| --- | --- | --- |
+| no localized names | 352 KB | |
+| `-l hu,en,de,ro,sk` | 364 KB | +3% |
+| `-l all` | 436 KB | +24% |
+
+So a named list is not a compromise, it is the better product for most consumers, and
+`all` is there for completeness.
+
+With a list, the languages are extra columns asked of `osmconvert` and the pipeline is
+unchanged. `all` cannot work that way, since a tag name cannot be globbed, so that mode
+converts to centers first and then exports JSON through `jq`, which is cheap because it
+runs on the filtered file rather than on the whole extract. A key counts as a language
+only if it looks like one, so `name:zh-Hant` is kept while `name:etymology` and
+`name:left` are not.
 
 ## How it works
 
@@ -157,7 +192,8 @@ The cost of a large build is almost entirely downloading.
 - **`locality` is tagged unevenly.** It is 57% of Hungary's rows, 10% of Denmark's, and 1%
   of Albania's, and unlike the other five it does not mean a settlement. Drop it with `-t`
   if that is not what you want.
-- **Only `name` is kept**, not `name:xx`, `int_name`, or `population`.
+- **Beyond `name` and the `name:xx` that `-l` asks for**, nothing is kept: not
+  `int_name`, not `alt_name`, not `population`.
 
 ## License
 

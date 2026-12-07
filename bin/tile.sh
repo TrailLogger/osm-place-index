@@ -29,6 +29,9 @@
 #   -t TYPES   comma-separated place=* values, in the order their ids are assigned;
 #              must match what extract.sh was given
 #   -v VERSION version string for the manifest (default: today, UTC)
+#   -l LANGS   what extract.sh was given, recorded in the manifest so a consumer knows
+#              which localized names the tiles hold. The column itself is written
+#              whenever the data has one, with or without this.
 #   -n         drop osm_type and osm_id from the tiles, saving about 7 bytes a place
 #
 set -euo pipefail
@@ -40,9 +43,10 @@ CELL=0.1
 OVERLAP=0.1
 TYPES="town,village,city,suburb,hamlet,locality"
 VERSION="$(date -u +%Y-%m-%d)"
+LANGS=""
 WITH_OSM=1
 
-while getopts ":i:o:d:c:b:t:v:nh" opt; do
+while getopts ":i:o:d:c:b:t:v:l:nh" opt; do
   case "$opt" in
     i) TSVDIR="$OPTARG" ;;
     o) OUTDIR="$OPTARG" ;;
@@ -51,8 +55,9 @@ while getopts ":i:o:d:c:b:t:v:nh" opt; do
     b) OVERLAP="$OPTARG" ;;
     t) TYPES="$OPTARG" ;;
     v) VERSION="$OPTARG" ;;
+    l) LANGS="$OPTARG" ;;
     n) WITH_OSM=0 ;;
-    h) sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    h) sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option -$OPTARG (try -h)" >&2; exit 2 ;;
   esac
 done
@@ -83,7 +88,7 @@ say() { printf '[tile] +%ss %s\n' "$(( $(date +%s) - T0 ))" "$*" >&2; }
 say "loading $(ls "$TSVDIR"/*.tsv | wc -l | tr -d ' ') files"
 
 {
-  echo "CREATE TABLE raw (id TEXT, lat TEXT, lon TEXT, place TEXT, name TEXT);"
+  echo "CREATE TABLE raw (id TEXT, lat TEXT, lon TEXT, place TEXT, name TEXT, name_intl TEXT);"
   # ascii mode rather than tabs: tabs mode still honors the CSV quoting rules, and a name
   # containing a double quote would swallow the rest of its line.
   echo ".mode ascii"
@@ -104,6 +109,7 @@ CREATE TABLE places (
   lat_e5   INTEGER NOT NULL,
   lon_e5   INTEGER NOT NULL,
   name     TEXT NOT NULL,
+  name_intl TEXT,
   type_id  INTEGER NOT NULL,
   PRIMARY KEY (osm_type, osm_id)
 ) WITHOUT ROWID;
@@ -111,13 +117,13 @@ CREATE TABLE places (
 -- The place filter is applied here, not only by osmium: the nodes a matched way or
 -- relation references come along with it and keep their own tags, so values nobody asked
 -- for reach the TSV without ever having matched the filter.
-INSERT OR IGNORE INTO places (osm_type, osm_id, lat_e5, lon_e5, name, type_id)
+INSERT OR IGNORE INTO places (osm_type, osm_id, lat_e5, lon_e5, name, name_intl, type_id)
 SELECT CASE WHEN CAST(r.id AS INTEGER) >= 2000000000000000 THEN 2
             WHEN CAST(r.id AS INTEGER) >= 1000000000000000 THEN 1 ELSE 0 END,
        CAST(r.id AS INTEGER) % 1000000000000000,
        CAST(ROUND(CAST(r.lat AS REAL) * 100000) AS INTEGER),
        CAST(ROUND(CAST(r.lon AS REAL) * 100000) AS INTEGER),
-       r.name, t.id
+       r.name, NULLIF(r.name_intl, ''), t.id
 FROM raw r JOIN place_types t ON t.name = r.place
 WHERE r.name <> '' AND r.lat <> '' AND r.lon <> '';
 DROP TABLE raw;
@@ -138,15 +144,27 @@ sqlite3 "$STAGING" "SELECT DISTINCT ($TLAT), ($TLON) FROM places ORDER BY 1, 2;"
   tr '|' ' ' > "$WORK/tiles.txt"
 say "$(wc -l < "$WORK/tiles.txt" | tr -d ' ') non-empty tiles"
 
+COLS="cell, lat_e5, lon_e5, name, type_id"
+EXTRA_DDL=""
+SELECT_EXTRA=""
+
+# The column is there when the data has something to put in it, so a build without
+# localized names carries no empty column, and one with them needs no flag to say so.
+HAS_INTL=$(sqlite3 "$STAGING" "SELECT EXISTS (SELECT 1 FROM places WHERE name_intl IS NOT NULL);")
+if [ "$HAS_INTL" = 1 ]; then
+  COLS="$COLS, name_intl"
+  EXTRA_DDL="  name_intl TEXT,
+"
+  SELECT_EXTRA=", name_intl"
+  say "$(sqlite3 "$STAGING" "SELECT COUNT(*) FROM places WHERE name_intl IS NOT NULL;") places carry localized names"
+fi
+
 if [ "$WITH_OSM" = 1 ]; then
-  COLS="cell, lat_e5, lon_e5, name, type_id, osm_type, osm_id"
-  EXTRA_DDL="  osm_type INTEGER NOT NULL,
-  osm_id   INTEGER NOT NULL,"
-  SELECT_EXTRA=", osm_type, osm_id"
-else
-  COLS="cell, lat_e5, lon_e5, name, type_id"
-  EXTRA_DDL=""
-  SELECT_EXTRA=""
+  COLS="$COLS, osm_type, osm_id"
+  EXTRA_DDL="$EXTRA_DDL  osm_type INTEGER NOT NULL,
+  osm_id   INTEGER NOT NULL,
+"
+  SELECT_EXTRA="$SELECT_EXTRA, osm_type, osm_id"
 fi
 
 : > "$WORK/index.tsv"
@@ -191,7 +209,7 @@ done < "$WORK/tiles.txt"
 
 # ------------------------------------------------------------------------- the manifest
 jq -Rn --arg version "$VERSION" --arg deg "$DEG" --arg cell "$CELL" --arg ovl "$OVERLAP" \
-       --arg types "$TYPES" --rawfile rows "$WORK/index.tsv" '
+       --arg types "$TYPES" --arg langs "$LANGS" --rawfile rows "$WORK/index.tsv" '
   {
     version: $version,
     built: (now | todate),
@@ -200,6 +218,7 @@ jq -Rn --arg version "$VERSION" --arg deg "$DEG" --arg cell "$CELL" --arg ovl "$
     overlap_degrees: ($ovl | tonumber),
     coordinate_scale: 100000,
     place_types: ([$types | split(",") | to_entries[] | {key: ((.key + 1) | tostring), value: .value}] | from_entries),
+    languages: (if $langs == "" then null elif $langs == "all" then "all" else ($langs | split(",")) end),
     tiles: ([$rows | split("\n")[] | select(length > 0) | split("\t")
              | {key: .[0], value: {file: .[1], bytes: (.[2] | tonumber),
                                    sha256: .[3], rows: (.[4] | tonumber)}}] | from_entries)

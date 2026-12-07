@@ -14,6 +14,8 @@
 #              there is no reason to point a wide pipe at it
 #   -o OUTDIR  where the tiles and manifest go (default: work/tiles)
 #   -t TYPES   comma-separated place=* values
+#   -l LANGS   localized names to keep: a comma-separated list of language codes, or
+#              `all`. Off by default; see extract.sh for what it costs.
 #   -d DEG     tile size in degrees (default: 5)
 #   -v VERSION version string for the manifest (default: today, UTC)
 #   -n         drop osm_type and osm_id from the tiles
@@ -22,13 +24,14 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ROOTS=""; JOBS=3; OUTDIR="work/tiles"; TYPES="town,village,city,suburb,hamlet,locality"
-DEG=5; VERSION="$(date -u +%Y-%m-%d)"; NO_OSM=""
+DEG=5; VERSION="$(date -u +%Y-%m-%d)"; NO_OSM=""; LANGS=""
 
-while getopts ":r:j:o:t:d:v:nh" opt; do
+while getopts ":r:j:o:t:l:d:v:nh" opt; do
   case "$opt" in
     r) ROOTS="$OPTARG" ;; j) JOBS="$OPTARG" ;; o) OUTDIR="$OPTARG" ;;
-    t) TYPES="$OPTARG" ;; d) DEG="$OPTARG" ;; v) VERSION="$OPTARG" ;; n) NO_OSM="-n" ;;
-    h) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    t) TYPES="$OPTARG" ;; l) LANGS="$OPTARG" ;; d) DEG="$OPTARG" ;;
+    v) VERSION="$OPTARG" ;; n) NO_OSM="-n" ;;
+    h) sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option -$OPTARG (try -h)" >&2; exit 2 ;;
   esac
 done
@@ -42,6 +45,8 @@ echo "[build] $(wc -l < work/areas.tsv | tr -d ' ') areas" >&2
 
 # xargs rather than a loop: the areas are independent, and the only reason not to run all
 # of them at once is politeness to the server.
-xargs -P "$JOBS" -L 1 "$HERE/extract.sh" -t "$TYPES" -o "$TSVDIR" < work/areas.tsv
+LANG_OPT=""; [ -n "$LANGS" ] && LANG_OPT="-l $LANGS"
+# shellcheck disable=SC2086
+xargs -P "$JOBS" -L 1 "$HERE/extract.sh" -t "$TYPES" $LANG_OPT -o "$TSVDIR" < work/areas.tsv
 
-"$HERE/tile.sh" -i "$TSVDIR" -o "$OUTDIR" -d "$DEG" -t "$TYPES" -v "$VERSION" $NO_OSM
+"$HERE/tile.sh" -i "$TSVDIR" -o "$OUTDIR" -d "$DEG" -t "$TYPES" -v "$VERSION" $LANG_OPT $NO_OSM
